@@ -597,8 +597,8 @@ export default function App() {
                 htmlFor="q8_why_now"
                 className="block text-sm sm:text-base font-semibold text-neutral-900"
               >
-                Q-8: Why Is now a good time to get involved in this programme &amp;
-                scale your coaching business?{' '}
+                Q-8: Why is now a good time to get involved in the coaching
+                industry &amp; scale your coaching business?{' '}
                 <span className="text-red-600 font-bold">*</span>
               </label>
               <textarea
@@ -619,8 +619,8 @@ export default function App() {
             <div id="field-q9_interest_rate" className="space-y-2.5">
               <label className="block text-sm sm:text-base font-semibold text-neutral-900 leading-snug">
                 Q-9: On A Rate From 1 To 10 (Where 1 Being Not Interested &amp; 10
-                Being Very Interested), How Much Interested Are You to join the
-                Master Coach Program?{' '}
+                Being Very Interested), How Much Interested Are You to Become a
+                Certified Life Coach?{' '}
                 <span className="text-red-600 font-bold">*</span>
               </label>
               <RatingScale
@@ -637,8 +637,8 @@ export default function App() {
                 htmlFor="q10_why_consider_you"
                 className="block text-sm sm:text-base font-semibold text-neutral-900"
               >
-                Q-10: Briefly Describe Why Do you Want Us To Consider You To Be A
-                Part Of This Programme?{' '}
+                Q-10: Briefly Describe Why Do You Want Us To Consider You To Be A
+                Part Of This Limited Selection?{' '}
                 <span className="text-red-600 font-bold">*</span>
               </label>
               <textarea
@@ -678,8 +678,8 @@ export default function App() {
             {/* Q-12 */}
             <div id="field-q12_phone_call_promise" className="space-y-2">
               <label className="block text-sm sm:text-base font-semibold text-neutral-900">
-                Q-12: So, do you promise if you qualify for the phone call, you will
-                show up at desired time?{' '}
+                Q-12: So, do you promise if you qualify for the one-on-one Zoom
+                call, will you show up at a desired time?{' '}
                 <span className="text-red-600 font-bold">*</span>
               </label>
               <RadioGroup
@@ -696,8 +696,9 @@ export default function App() {
             <div id="field-q13_investment_willingness" className="space-y-2">
               <label className="block text-sm sm:text-base font-semibold text-neutral-900 leading-snug">
                 Q-13 Finally, If you get selected to work one-on-one with Mr.
-                Deepanshu and his team, How Much You are willing to Invest in a
-                Master coach? <span className="text-red-600 font-bold">*</span>
+                Rahul Dongre and his team, How Much Are You Willing to Invest in
+                Your Complete Coaching Journey to Become a Certified Coach?{' '}
+                <span className="text-red-600 font-bold">*</span>
               </label>
               <RadioGroup
                 name="q13_investment_willingness"
@@ -726,9 +727,9 @@ export default function App() {
                 error={errors.q14_financial_resources}
                 columns={1}
                 options={[
-                  '1) I Have The Financial Resources To Invest In Master coach Right Now.',
-                  '2) I Have The Ability To Generate Financial Resources To Invest In Master coach.',
-                  "3) I Don't Have The Financial Resources To Invest In Master coach Anytime Soon.",
+                  '1) I have financial resources to invest in becoming a coach right now.',
+                  '2) I have ability to generate financial resources to invest in becoming a coach.',
+                  "3) I don't have financial resources to invest in becoming a coach anytime soon.",
                 ]}
               />
             </div>
