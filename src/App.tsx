@@ -16,6 +16,8 @@ import {
   countFilledFields,
   dispatchToGoogleSheets,
   getOrCreateDraftId,
+  hasMeaningfulText,
+  hasValidContactInfo,
   sendBeaconToGoogleSheets,
 } from './utils/sheetsSync';
 
@@ -33,12 +35,14 @@ export default function App() {
   });
 
   const [errors, setErrors] = useState<FormErrors>({});
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedApplicantName, setSubmittedApplicantName] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const draftIdRef = useRef<string>(getOrCreateDraftId());
   const liveSyncSupportedRef = useRef<boolean>(false);
   const lastSyncedSnapshotRef = useRef<string>('');
   const liveSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveSyncInFlightRef = useRef<boolean>(false);
   const latestFormDataRef = useRef<ApplicationFormData>(formData);
   const hasSubmittedRef = useRef<boolean>(false);
   const pendingFinalSyncRef = useRef<{
@@ -73,12 +77,13 @@ export default function App() {
     };
   }, []);
 
-  // Debounced real-time sync while an applicant is filling out the form
+  // Debounced real-time sync while an applicant is filling out the form.
+  // Requires a valid Full Name (2+ chars) and Phone Number (10+ digits) so
+  // nameless/phoneless ghost rows are never written to Google Sheets.
   useEffect(() => {
-    if (submittedApplicantName !== null || hasSubmittedRef.current) return;
+    if (submittedApplicantName !== null || hasSubmittedRef.current || isSubmitting) return;
 
-    const filledCount = countFilledFields(formData);
-    if (filledCount === 0) return;
+    if (!hasValidContactInfo(formData)) return;
 
     const snapshot = JSON.stringify(formData);
     if (snapshot === lastSyncedSnapshotRef.current) return;
@@ -87,32 +92,50 @@ export default function App() {
       clearTimeout(liveSyncTimerRef.current);
     }
 
-    liveSyncTimerRef.current = setTimeout(async () => {
-      if (hasSubmittedRef.current) return;
+    const runLiveSync = async () => {
+      if (hasSubmittedRef.current || liveSyncInFlightRef.current) return;
 
       const supported = liveSyncSupportedRef.current || (await checkLiveSyncSupport());
       liveSyncSupportedRef.current = supported;
       if (!supported) return;
 
       const currentData = latestFormDataRef.current;
+      if (!hasValidContactInfo(currentData)) return;
+
       const currentSnapshot = JSON.stringify(currentData);
       if (currentSnapshot === lastSyncedSnapshotRef.current) return;
 
+      liveSyncInFlightRef.current = true;
       lastSyncedSnapshotRef.current = currentSnapshot;
-      await dispatchToGoogleSheets(currentData, draftIdRef.current, 'Filling Form...');
-    }, 1500);
+      try {
+        await dispatchToGoogleSheets(currentData, draftIdRef.current, 'Filling Form...');
+      } finally {
+        liveSyncInFlightRef.current = false;
+        // If the applicant typed more answers while this sync was in-flight, flush the newest state too
+        if (
+          !hasSubmittedRef.current &&
+          hasValidContactInfo(latestFormDataRef.current) &&
+          JSON.stringify(latestFormDataRef.current) !== lastSyncedSnapshotRef.current
+        ) {
+          void runLiveSync();
+        }
+      }
+    };
+
+    liveSyncTimerRef.current = setTimeout(() => {
+      void runLiveSync();
+    }, 2000);
 
     return () => {
       if (liveSyncTimerRef.current) {
         clearTimeout(liveSyncTimerRef.current);
       }
     };
-  }, [formData, submittedApplicantName]);
+  }, [formData, submittedApplicantName, isSubmitting]);
 
-  // Flush unsynced partial answers or any in-flight final submission if the user closes/switches apps
+  // Flush unsynced partial answers (only if Name + Phone are filled) or an in-flight final submit
   useEffect(() => {
     const flushOnLeave = () => {
-      // Safety net: if the final Submitted POST is still in-flight when user closes browser, fire beacon
       if (pendingFinalSyncRef.current) {
         const pending = pendingFinalSyncRef.current;
         sendBeaconToGoogleSheets(
@@ -127,7 +150,7 @@ export default function App() {
       if (hasSubmittedRef.current || !liveSyncSupportedRef.current) return;
 
       const currentData = latestFormDataRef.current;
-      if (countFilledFields(currentData) === 0) return;
+      if (!hasValidContactInfo(currentData)) return;
 
       const currentSnapshot = JSON.stringify(currentData);
       if (currentSnapshot === lastSyncedSnapshotRef.current) return;
@@ -167,12 +190,19 @@ export default function App() {
   const validateForm = (): boolean => {
     const nextErrors: FormErrors = {};
 
-    if (!formData.fullName.trim()) {
+    const cleanName = formData.fullName.trim();
+    if (!cleanName) {
       nextErrors.fullName = 'Please enter your full name';
+    } else if (cleanName.length < 2) {
+      nextErrors.fullName = 'Please enter your complete full name';
     }
 
-    if (!formData.phone.trim()) {
+    const cleanPhone = formData.phone.trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    if (!cleanPhone) {
       nextErrors.phone = 'Please enter your phone number';
+    } else if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+      nextErrors.phone = 'Please enter a valid 10-digit phone number';
     }
 
     if (!formData.email.trim()) {
@@ -185,31 +215,33 @@ export default function App() {
       nextErrors.q1_describes_you = 'Please choose one option';
     }
 
-    if (!formData.q2_why_become_coach.trim()) {
-      nextErrors.q2_why_become_coach = 'Please answer this question';
+    if (!hasMeaningfulText(formData.q2_why_become_coach)) {
+      nextErrors.q2_why_become_coach = 'Please answer this question properly';
     }
 
-    if (!formData.q3_why_can_become_coach.trim()) {
-      nextErrors.q3_why_can_become_coach = 'Please answer this question';
+    if (!hasMeaningfulText(formData.q3_why_can_become_coach)) {
+      nextErrors.q3_why_can_become_coach = 'Please answer this question properly';
     }
 
-    if (!formData.q4_biggest_obstacle.trim()) {
+    if (!hasMeaningfulText(formData.q4_biggest_obstacle)) {
       nextErrors.q4_biggest_obstacle = 'Please describe your biggest obstacle';
     }
 
     if (!formData.q5_monthly_income.trim()) {
       nextErrors.q5_monthly_income = 'Please write your monthly income in numbers';
+    } else if (!/\d/.test(formData.q5_monthly_income.trim())) {
+      nextErrors.q5_monthly_income = 'Please enter your monthly income in numbers (e.g. 50000)';
     }
 
     if (!formData.q6_desired_income) {
       nextErrors.q6_desired_income = 'Please select your desired monthly income';
     }
 
-    if (!formData.q7_business_description.trim()) {
+    if (!hasMeaningfulText(formData.q7_business_description)) {
       nextErrors.q7_business_description = 'Please describe your business or work';
     }
 
-    if (!formData.q8_why_now.trim()) {
+    if (!hasMeaningfulText(formData.q8_why_now)) {
       nextErrors.q8_why_now = 'Please share why now is the right time';
     }
 
@@ -218,7 +250,7 @@ export default function App() {
         'Please rate your interest on a scale from 1 to 10';
     }
 
-    if (!formData.q10_why_consider_you.trim()) {
+    if (!hasMeaningfulText(formData.q10_why_consider_you)) {
       nextErrors.q10_why_consider_you =
         'Please describe why we should consider you';
     }
@@ -249,6 +281,12 @@ export default function App() {
       const firstErrorEl = document.getElementById(`field-${errorKeys[0]}`);
       if (firstErrorEl) {
         firstErrorEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const focusable = firstErrorEl.querySelector<HTMLElement>(
+          'input:not([type="radio"]), textarea, button'
+        );
+        if (focusable) {
+          setTimeout(() => focusable.focus({ preventScroll: true }), 250);
+        }
       }
       return false;
     }
@@ -256,9 +294,9 @@ export default function App() {
     return true;
   };
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (hasSubmittedRef.current || !validateForm()) {
+    if (hasSubmittedRef.current || isSubmitting || !validateForm()) {
       return;
     }
 
@@ -267,9 +305,22 @@ export default function App() {
     }
 
     hasSubmittedRef.current = true;
+    setIsSubmitting(true);
 
-    const finalData: ApplicationFormData = { ...formData };
-    const applicantName = finalData.fullName.trim();
+    const finalData: ApplicationFormData = {
+      ...formData,
+      fullName: formData.fullName.trim(),
+      phone: formData.phone.trim(),
+      email: formData.email.trim(),
+      q2_why_become_coach: formData.q2_why_become_coach.trim(),
+      q3_why_can_become_coach: formData.q3_why_can_become_coach.trim(),
+      q4_biggest_obstacle: formData.q4_biggest_obstacle.trim(),
+      q5_monthly_income: formData.q5_monthly_income.trim(),
+      q7_business_description: formData.q7_business_description.trim(),
+      q8_why_now: formData.q8_why_now.trim(),
+      q10_why_consider_you: formData.q10_why_consider_you.trim(),
+    };
+    const applicantName = finalData.fullName;
     const submissionId = draftIdRef.current;
 
     let serialNumber = 1;
@@ -292,14 +343,20 @@ export default function App() {
       // Ignore storage errors
     }
 
-    // Track in-flight submission and dispatch immediately in background with keepalive + retry
     pendingFinalSyncRef.current = {
       data: finalData,
       submissionId,
       serialNumber,
     };
 
-    dispatchToGoogleSheets(finalData, submissionId, 'Submitted', serialNumber)
+    // Wait briefly for verified Google Sheets delivery (fast ~0.6-1.2s, capped at 2.5s)
+    // so mobile/in-app browsers never drop the final Submitted row if closed immediately.
+    const syncTask = dispatchToGoogleSheets(
+      finalData,
+      submissionId,
+      'Submitted',
+      serialNumber
+    )
       .then((ok) => {
         if (!ok) {
           return dispatchToGoogleSheets(
@@ -318,14 +375,20 @@ export default function App() {
           'Submitted',
           serialNumber
         );
+        return false;
       })
       .finally(() => {
         pendingFinalSyncRef.current = null;
       });
 
-    // Instant transition to the personalized Thank You page (zero waiting!)
+    await Promise.race([
+      syncTask,
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]);
+
     setSubmittedApplicantName(applicantName);
     setFormData(INITIAL_FORM_DATA);
+    setIsSubmitting(false);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   };
 
@@ -333,18 +396,19 @@ export default function App() {
   const inputClass = (hasError: boolean) =>
     `w-full min-h-[48px] px-3.5 sm:px-4 py-3 rounded-xl bg-white border text-neutral-900 text-base focus:outline-none transition-colors ${
       hasError
-        ? 'border-red-500 ring-1 ring-red-500'
+        ? 'border-red-500 ring-1 ring-red-500 bg-red-50/20'
         : 'border-neutral-300 focus:border-amber-600 focus:ring-1 focus:ring-amber-500'
     }`;
 
   const textareaClass = (hasError: boolean) =>
     `w-full px-3.5 sm:px-4 py-3 rounded-xl bg-white border text-neutral-900 text-base leading-relaxed focus:outline-none resize-y transition-colors ${
       hasError
-        ? 'border-red-500 ring-1 ring-red-500'
+        ? 'border-red-500 ring-1 ring-red-500 bg-red-50/20'
         : 'border-neutral-300 focus:border-amber-600 focus:ring-1 focus:ring-amber-500'
     }`;
 
   const errorCount = Object.keys(errors).length;
+  const filledCount = countFilledFields(formData);
 
   return (
     <div className="min-h-dvh w-full overflow-x-hidden bg-white text-neutral-900 flex flex-col selection:bg-amber-500 selection:text-white">
@@ -360,6 +424,17 @@ export default function App() {
             noValidate
             className="space-y-5 sm:space-y-7 bg-white border border-neutral-200 rounded-2xl p-4 sm:p-8 shadow-sm"
           >
+            {/* Compulsory Notice & Live Completion Counter */}
+            <div className="flex items-center justify-between gap-3 pb-3 border-b border-neutral-100 text-xs text-neutral-500">
+              <span>
+                All questions marked with{' '}
+                <span className="text-red-600 font-bold">*</span> are compulsory
+              </span>
+              <span className="font-semibold text-neutral-700 tabular-nums whitespace-nowrap shrink-0">
+                {filledCount} / 17 completed
+              </span>
+            </div>
+
             {/* Full Name */}
             <div id="field-fullName" className="space-y-1.5">
               <label
@@ -371,6 +446,8 @@ export default function App() {
               <input
                 type="text"
                 id="fullName"
+                required
+                aria-required="true"
                 autoComplete="name"
                 autoCapitalize="words"
                 enterKeyHint="next"
@@ -394,6 +471,8 @@ export default function App() {
               <input
                 type="tel"
                 id="phone"
+                required
+                aria-required="true"
                 inputMode="tel"
                 autoComplete="tel"
                 enterKeyHint="next"
@@ -417,6 +496,8 @@ export default function App() {
               <input
                 type="email"
                 id="email"
+                required
+                aria-required="true"
                 inputMode="email"
                 autoComplete="email"
                 autoCapitalize="none"
@@ -458,6 +539,8 @@ export default function App() {
               </label>
               <textarea
                 id="q2_why_become_coach"
+                required
+                aria-required="true"
                 rows={3}
                 value={formData.q2_why_become_coach}
                 onChange={(e) => updateField('q2_why_become_coach', e.target.value)}
@@ -481,6 +564,8 @@ export default function App() {
               </label>
               <textarea
                 id="q3_why_can_become_coach"
+                required
+                aria-required="true"
                 rows={3}
                 value={formData.q3_why_can_become_coach}
                 onChange={(e) =>
@@ -507,6 +592,8 @@ export default function App() {
               </label>
               <textarea
                 id="q4_biggest_obstacle"
+                required
+                aria-required="true"
                 rows={4}
                 value={formData.q4_biggest_obstacle}
                 onChange={(e) => updateField('q4_biggest_obstacle', e.target.value)}
@@ -531,6 +618,8 @@ export default function App() {
               <input
                 type="text"
                 id="q5_monthly_income"
+                required
+                aria-required="true"
                 inputMode="numeric"
                 enterKeyHint="next"
                 value={formData.q5_monthly_income}
@@ -577,6 +666,8 @@ export default function App() {
               </label>
               <textarea
                 id="q7_business_description"
+                required
+                aria-required="true"
                 rows={3}
                 value={formData.q7_business_description}
                 onChange={(e) =>
@@ -603,6 +694,8 @@ export default function App() {
               </label>
               <textarea
                 id="q8_why_now"
+                required
+                aria-required="true"
                 rows={3}
                 value={formData.q8_why_now}
                 onChange={(e) => updateField('q8_why_now', e.target.value)}
@@ -643,6 +736,8 @@ export default function App() {
               </label>
               <textarea
                 id="q10_why_consider_you"
+                required
+                aria-required="true"
                 rows={3}
                 value={formData.q10_why_consider_you}
                 onChange={(e) => updateField('q10_why_consider_you', e.target.value)}
@@ -736,7 +831,10 @@ export default function App() {
 
             {/* Validation Summary */}
             {errorCount > 0 && (
-              <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-3">
+              <div
+                role="alert"
+                className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-3"
+              >
                 <AlertCircle className="w-5 h-5 flex-shrink-0 text-red-600" />
                 <span>
                   Please answer all compulsory questions ({errorCount} remaining)
@@ -746,14 +844,30 @@ export default function App() {
             )}
 
             {/* Submit Row */}
-            <div className="pt-5 sm:pt-6 border-t border-neutral-200 flex flex-col sm:flex-row items-center gap-3">
+            <div className="pt-5 sm:pt-6 border-t border-neutral-200 flex flex-col sm:flex-row items-center justify-between gap-3">
               <button
                 type="submit"
                 id="submit-btn"
-                className="w-full sm:w-auto min-w-[220px] min-h-[52px] px-8 py-3.5 rounded-xl font-bold text-base transition-all duration-150 flex items-center justify-center gap-2 shadow-sm cursor-pointer whitespace-nowrap shrink-0 bg-amber-500 hover:bg-amber-400 text-neutral-950 shadow-amber-500/10 active:scale-[0.98]"
+                disabled={isSubmitting}
+                className={`w-full sm:w-auto min-w-[220px] min-h-[52px] px-8 py-3.5 rounded-xl font-bold text-base transition-all duration-150 flex items-center justify-center gap-2 shadow-sm whitespace-nowrap shrink-0 ${
+                  isSubmitting
+                    ? 'bg-amber-400 text-neutral-950 cursor-wait'
+                    : 'bg-amber-500 hover:bg-amber-400 text-neutral-950 shadow-amber-500/10 active:scale-[0.98] cursor-pointer'
+                }`}
               >
-                <span>Submit</span>
+                {isSubmitting ? (
+                  <>
+                    <div className="w-4 h-4 border-2 border-neutral-950 border-t-transparent rounded-full animate-spin" />
+                    <span>Submitting...</span>
+                  </>
+                ) : (
+                  <span>Submit</span>
+                )}
               </button>
+
+              <span className="text-xs text-neutral-500 tabular-nums">
+                {filledCount} of 17 compulsory fields answered
+              </span>
             </div>
           </form>
         )}

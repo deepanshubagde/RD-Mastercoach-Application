@@ -37,7 +37,15 @@ export function RadioGroup({
 
   return (
     <div id={id || `group-${name}`} className="space-y-2">
-      <div className={gridClass} role="radiogroup" aria-label={name}>
+      <div
+        className={`${gridClass} ${
+          error ? 'rounded-xl p-2 -m-2 bg-red-50/40 ring-1 ring-red-400' : ''
+        }`}
+        role="radiogroup"
+        aria-label={name}
+        aria-required="true"
+        aria-invalid={Boolean(error)}
+      >
         {normalizedOptions.map((option, index) => {
           const isSelected = value === option.value;
           const inputId = `${name}-opt-${index}`;
@@ -50,6 +58,8 @@ export function RadioGroup({
               className={`relative flex items-center justify-between min-h-[48px] px-3.5 py-3 sm:p-4 rounded-xl cursor-pointer border text-left transition-colors duration-150 select-none active:scale-[0.99] ${
                 isSelected
                   ? 'bg-amber-50/70 border-amber-600 shadow-sm ring-1 ring-amber-500'
+                  : error
+                  ? 'bg-white border-red-300 text-neutral-800 hover:bg-neutral-50'
                   : 'bg-white border-neutral-300 text-neutral-800 hover:bg-neutral-50 hover:border-neutral-400'
               }`}
             >

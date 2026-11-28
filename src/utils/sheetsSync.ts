@@ -49,21 +49,37 @@ export function clearDraftId(): void {
   }
 }
 
+/**
+ * Prevents anonymous ghost rows in Google Sheets: live in-progress tracking
+ * only starts once the applicant enters a real name (2+ chars) and valid phone (10+ digits).
+ */
+export function hasValidContactInfo(data: ApplicationFormData): boolean {
+  const nameValid = data.fullName.trim().length >= 2;
+  const phoneDigits = data.phone.replace(/\D/g, '');
+  const phoneValid = phoneDigits.length >= 10 && phoneDigits.length <= 15;
+  return nameValid && phoneValid;
+}
+
+export function hasMeaningfulText(value: string): boolean {
+  return /[a-zA-Z0-9\u0900-\u097F]{2,}/.test(value.trim());
+}
+
 export function countFilledFields(data: ApplicationFormData): number {
+  const phoneDigits = data.phone.replace(/\D/g, '');
   return [
-    Boolean(data.fullName.trim()),
-    Boolean(data.phone.trim()),
-    Boolean(data.email.trim()),
+    data.fullName.trim().length >= 2,
+    phoneDigits.length >= 10 && phoneDigits.length <= 15,
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email.trim()),
     Boolean(data.q1_describes_you),
-    Boolean(data.q2_why_become_coach.trim()),
-    Boolean(data.q3_why_can_become_coach.trim()),
-    Boolean(data.q4_biggest_obstacle.trim()),
-    Boolean(data.q5_monthly_income.trim()),
+    hasMeaningfulText(data.q2_why_become_coach),
+    hasMeaningfulText(data.q3_why_can_become_coach),
+    hasMeaningfulText(data.q4_biggest_obstacle),
+    /\d/.test(data.q5_monthly_income.trim()),
     Boolean(data.q6_desired_income),
-    Boolean(data.q7_business_description.trim()),
-    Boolean(data.q8_why_now.trim()),
+    hasMeaningfulText(data.q7_business_description),
+    hasMeaningfulText(data.q8_why_now),
     data.q9_interest_rate !== null,
-    Boolean(data.q10_why_consider_you.trim()),
+    hasMeaningfulText(data.q10_why_consider_you),
     Boolean(data.q11_start_career_path),
     Boolean(data.q12_phone_call_promise),
     Boolean(data.q13_investment_willingness),
@@ -73,10 +89,6 @@ export function countFilledFields(data: ApplicationFormData): number {
 
 let liveSyncCapabilityPromise: Promise<boolean> | null = null;
 
-/**
- * Checks whether the deployed Google Apps Script Web App supports v2 live row upserts.
- * Prevents an older v1 script (which ignores duplicate submissionIds) from blocking final submits.
- */
 export function checkLiveSyncSupport(): Promise<boolean> {
   if (liveSyncCapabilityPromise) {
     return liveSyncCapabilityPromise;
@@ -110,9 +122,25 @@ function buildPayload(
     submissionId,
     serialNumber: serialNumber || 1,
     status,
-    progress: `${filledCount} / 17`,
+    progress: status === 'Submitted' ? '17 / 17' : `${filledCount} / 17`,
     timestamp: new Date().toISOString(),
-    ...data,
+    fullName: data.fullName.trim(),
+    phone: data.phone.trim(),
+    email: data.email.trim(),
+    q1_describes_you: data.q1_describes_you,
+    q2_why_become_coach: data.q2_why_become_coach.trim(),
+    q3_why_can_become_coach: data.q3_why_can_become_coach.trim(),
+    q4_biggest_obstacle: data.q4_biggest_obstacle.trim(),
+    q5_monthly_income: data.q5_monthly_income.trim(),
+    q6_desired_income: data.q6_desired_income,
+    q7_business_description: data.q7_business_description.trim(),
+    q8_why_now: data.q8_why_now.trim(),
+    q9_interest_rate: data.q9_interest_rate,
+    q10_why_consider_you: data.q10_why_consider_you.trim(),
+    q11_start_career_path: data.q11_start_career_path,
+    q12_phone_call_promise: data.q12_phone_call_promise,
+    q13_investment_willingness: data.q13_investment_willingness,
+    q14_financial_resources: data.q14_financial_resources,
   });
 }
 
@@ -128,6 +156,23 @@ export async function dispatchToGoogleSheets(
   }
 
   const serialized = buildPayload(data, submissionId, status, serialNumber);
+
+  // Primary: CORS simple POST (text/plain avoids preflight & lets us verify HTTP 200 delivery)
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      mode: 'cors',
+      redirect: 'follow',
+      keepalive: true,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: serialized,
+    });
+    if (res.ok) {
+      return true;
+    }
+  } catch {
+    // Fall through to no-cors fallback for restrictive in-app WebViews
+  }
 
   try {
     await fetch(url, {

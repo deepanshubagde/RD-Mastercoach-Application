@@ -20,7 +20,11 @@ export function RatingScale({
 
   return (
     <div id={id} className="space-y-3">
-      <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
+      <div
+        className={`grid grid-cols-5 sm:grid-cols-10 gap-2 ${
+          error ? 'rounded-xl p-2 -m-2 bg-red-50/40 ring-1 ring-red-400' : ''
+        }`}
+      >
         {RATINGS.map((rating) => {
           const isSelected = value === rating;
           const isHoverRange = hovered !== null && rating <= hovered;
@@ -41,6 +45,8 @@ export function RatingScale({
                   ? 'bg-amber-500 border-amber-600 text-white font-bold shadow-md ring-2 ring-amber-400/40 scale-105'
                   : isHoverRange
                   ? 'bg-amber-50 border-amber-400 text-amber-900'
+                  : error
+                  ? 'bg-white border-red-300 text-neutral-800 hover:bg-amber-50/50'
                   : 'bg-white border-neutral-300 text-neutral-800 hover:bg-amber-50/50 hover:border-neutral-400'
               }`}
             >
