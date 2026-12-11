@@ -3,7 +3,6 @@ import { AlertCircle } from 'lucide-react';
 import { Banner } from './components/Banner';
 import { RadioGroup } from './components/RadioGroup';
 import { RatingScale } from './components/RatingScale';
-import { ThankYouPage } from './components/ThankYouPage';
 import {
   type ApplicationFormData,
   type FormErrors,
@@ -11,6 +10,7 @@ import {
   INITIAL_FORM_DATA,
 } from './types/form';
 import {
+  CALENDLY_REDIRECT_URL,
   checkLiveSyncSupport,
   clearDraftId,
   countFilledFields,
@@ -36,7 +36,6 @@ export default function App() {
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submittedApplicantName, setSubmittedApplicantName] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const draftIdRef = useRef<string>(getOrCreateDraftId());
   const liveSyncSupportedRef = useRef<boolean>(false);
@@ -45,24 +44,19 @@ export default function App() {
   const liveSyncInFlightRef = useRef<boolean>(false);
   const latestFormDataRef = useRef<ApplicationFormData>(formData);
   const hasSubmittedRef = useRef<boolean>(false);
-  const pendingFinalSyncRef = useRef<{
-    data: ApplicationFormData;
-    submissionId: string;
-    serialNumber: number;
-  } | null>(null);
 
   useEffect(() => {
     latestFormDataRef.current = formData;
   }, [formData]);
 
   useEffect(() => {
-    if (submittedApplicantName !== null) return;
+    if (hasSubmittedRef.current) return;
     try {
       localStorage.setItem('monkhood_form_draft', JSON.stringify(formData));
     } catch {
       // Ignore storage quota errors
     }
-  }, [formData, submittedApplicantName]);
+  }, [formData]);
 
   // Detect whether the deployed Apps Script supports v2 live row upserts
   useEffect(() => {
@@ -81,7 +75,7 @@ export default function App() {
   // Requires a valid Full Name (2+ chars) and Phone Number (10+ digits) so
   // nameless/phoneless ghost rows are never written to Google Sheets.
   useEffect(() => {
-    if (submittedApplicantName !== null || hasSubmittedRef.current || isSubmitting) return;
+    if (hasSubmittedRef.current || isSubmitting) return;
 
     if (!hasValidContactInfo(formData)) return;
 
@@ -131,22 +125,11 @@ export default function App() {
         clearTimeout(liveSyncTimerRef.current);
       }
     };
-  }, [formData, submittedApplicantName, isSubmitting]);
+  }, [formData, isSubmitting]);
 
-  // Flush unsynced partial answers (only if Name + Phone are filled) or an in-flight final submit
+  // Flush unsynced partial answers (only if Name + Phone are filled) when leaving mid-form
   useEffect(() => {
     const flushOnLeave = () => {
-      if (pendingFinalSyncRef.current) {
-        const pending = pendingFinalSyncRef.current;
-        sendBeaconToGoogleSheets(
-          pending.data,
-          pending.submissionId,
-          'Submitted',
-          pending.serialNumber
-        );
-        return;
-      }
-
       if (hasSubmittedRef.current || !liveSyncSupportedRef.current) return;
 
       const currentData = latestFormDataRef.current;
@@ -320,7 +303,6 @@ export default function App() {
       q8_why_now: formData.q8_why_now.trim(),
       q10_why_consider_you: formData.q10_why_consider_you.trim(),
     };
-    const applicantName = finalData.fullName;
     const submissionId = draftIdRef.current;
 
     let serialNumber = 1;
@@ -343,53 +325,47 @@ export default function App() {
       // Ignore storage errors
     }
 
-    pendingFinalSyncRef.current = {
-      data: finalData,
-      submissionId,
-      serialNumber,
-    };
-
-    // Wait briefly for verified Google Sheets delivery (fast ~0.6-1.2s, capped at 2.5s)
-    // so mobile/in-app browsers never drop the final Submitted row if closed immediately.
+    // Queue guaranteed navigation-safe delivery via sendBeacon + keepalive fetch
+    sendBeaconToGoogleSheets(finalData, submissionId, 'Submitted', serialNumber);
     const syncTask = dispatchToGoogleSheets(
       finalData,
       submissionId,
       'Submitted',
       serialNumber
-    )
-      .then((ok) => {
-        if (!ok) {
-          return dispatchToGoogleSheets(
-            finalData,
-            submissionId,
-            'Submitted',
-            serialNumber
-          );
-        }
-        return true;
-      })
-      .catch(() => {
-        sendBeaconToGoogleSheets(
-          finalData,
-          submissionId,
-          'Submitted',
-          serialNumber
-        );
-        return false;
-      })
-      .finally(() => {
-        pendingFinalSyncRef.current = null;
-      });
+    ).catch(() => false);
 
+    // Wait at most 200ms so the redirect feels instant while letting fast requests settle
     await Promise.race([
       syncTask,
-      new Promise((resolve) => setTimeout(resolve, 2500)),
+      new Promise((resolve) => setTimeout(resolve, 200)),
     ]);
 
-    setSubmittedApplicantName(applicantName);
-    setFormData(INITIAL_FORM_DATA);
-    setIsSubmitting(false);
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    // Redirect directly to Calendly with zero popups or intermediate screens
+    try {
+      if (window.top && window.top !== window) {
+        window.top.location.href = CALENDLY_REDIRECT_URL;
+        return;
+      }
+    } catch {
+      // Cross-origin iframe top navigation blocked; fall through
+    }
+    try {
+      window.location.replace(CALENDLY_REDIRECT_URL);
+      return;
+    } catch {
+      // Fall through to anchor navigation
+    }
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = CALENDLY_REDIRECT_URL;
+      anchor.target = '_top';
+      anchor.rel = 'noopener noreferrer';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+    } catch {
+      window.location.href = CALENDLY_REDIRECT_URL;
+    }
   };
 
   // text-base (16px) on mobile prevents iOS Safari auto-zoom when tapping inputs
@@ -415,15 +391,12 @@ export default function App() {
       <Banner />
 
       <main className="flex-1 max-w-3xl w-full mx-auto px-3 sm:px-6 pt-3 sm:pt-4 pb-8 sm:pb-12">
-        {submittedApplicantName !== null ? (
-          <ThankYouPage applicantName={submittedApplicantName} />
-        ) : (
-          <form
-            ref={formRef}
-            onSubmit={handleSubmit}
-            noValidate
-            className="space-y-5 sm:space-y-7 bg-white border border-neutral-200 rounded-2xl p-4 sm:p-8 shadow-sm"
-          >
+        <form
+          ref={formRef}
+          onSubmit={handleSubmit}
+          noValidate
+          className="space-y-5 sm:space-y-7 bg-white border border-neutral-200 rounded-2xl p-4 sm:p-8 shadow-sm"
+        >
             {/* Compulsory Notice & Live Completion Counter */}
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-neutral-100 text-xs text-neutral-500">
               <span>
@@ -858,7 +831,7 @@ export default function App() {
                 {isSubmitting ? (
                   <>
                     <div className="w-4 h-4 border-2 border-neutral-950 border-t-transparent rounded-full animate-spin" />
-                    <span>Submitting...</span>
+                    <span>Redirecting...</span>
                   </>
                 ) : (
                   <span>Submit</span>
@@ -870,7 +843,6 @@ export default function App() {
               </span>
             </div>
           </form>
-        )}
       </main>
 
       <footer className="w-full py-7 pb-[max(1.75rem,env(safe-area-inset-bottom))] text-center text-xs text-neutral-500 border-t border-neutral-200 bg-white">

@@ -4,6 +4,9 @@ export const GOOGLE_SHEETS_WEBHOOK_URL =
   import.meta.env.VITE_GOOGLE_SHEETS_WEBHOOK_URL ||
   'https://script.google.com/macros/s/AKfycbzzuBFaoD6-gyrTvQtyIoATLxdDzOBT-x43_XxkBCsLwz1Y5ZbVu78k1UlKPdV4DINtIQ/exec';
 
+export const CALENDLY_REDIRECT_URL =
+  'https://calendly.com/monkhoodlife/mastercoach-1-1-with-rahul-sir?month=2026-12';
+
 export type SyncStatus = 'Filling Form...' | 'Submitted';
 
 const DRAFT_ID_STORAGE_KEY = 'monkhood_draft_id';
