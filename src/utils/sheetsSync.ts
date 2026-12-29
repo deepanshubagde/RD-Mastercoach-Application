@@ -4,10 +4,16 @@ export const GOOGLE_SHEETS_WEBHOOK_URL =
   import.meta.env.VITE_GOOGLE_SHEETS_WEBHOOK_URL ||
   'https://script.google.com/macros/s/AKfycbzzuBFaoD6-gyrTvQtyIoATLxdDzOBT-x43_XxkBCsLwz1Y5ZbVu78k1UlKPdV4DINtIQ/exec';
 
-export const CALENDLY_REDIRECT_URL =
-  'https://calendly.com/monkhoodlife/mastercoach-1-1-with-rahul-sir?month=2026-12';
+export const BOOKING_REDIRECT_URL =
+  'https://monkhood.org/checkout/b20ee358-18a6-4c13-800d-ab55624da10f';
 
 export type SyncStatus = 'Filling Form...' | 'Submitted';
+
+export interface SubmissionResult {
+  ok: boolean;
+  row?: number;
+  error?: string;
+}
 
 const DRAFT_ID_STORAGE_KEY = 'monkhood_draft_id';
 
@@ -147,6 +153,93 @@ function buildPayload(
   });
 }
 
+const ACCEPTED_SHEET_STATUSES = new Set([
+  'created',
+  'updated',
+  'already_submitted',
+  'success',
+  'duplicate_ignored',
+]);
+
+async function postJsonToSheet(
+  url: string,
+  serialized: string,
+  timeoutMs = 15000
+): Promise<SubmissionResult> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      mode: 'cors',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: serialized,
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      return { ok: false, error: `HTTP ${res.status}` };
+    }
+
+    const text = await res.text();
+    let parsed: { status?: string; row?: number; message?: string } | null = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, error: 'Invalid response from Google Sheets.' };
+    }
+
+    if (parsed?.status && ACCEPTED_SHEET_STATUSES.has(parsed.status)) {
+      return { ok: true, row: parsed.row };
+    }
+
+    return {
+      ok: false,
+      error: parsed?.message || 'Google Sheets did not confirm the save.',
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { ok: false, error: 'Request timed out. Please try again.' };
+    }
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : 'Network error while saving application.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Final submission helper: awaits explicit confirmation from Google Sheets before
+ * allowing the caller to redirect. Retries once on transient errors using the exact
+ * same submissionId so Apps Script's upsert prevents duplicate rows.
+ */
+export async function submitToGoogleSheets(
+  data: ApplicationFormData,
+  submissionId: string,
+  serialNumber: number
+): Promise<SubmissionResult> {
+  const url = getWebhookUrl();
+  if (!url) {
+    return { ok: false, error: 'Google Sheets webhook URL is not configured.' };
+  }
+
+  const serialized = buildPayload(data, submissionId, 'Submitted', serialNumber);
+
+  const firstAttempt = await postJsonToSheet(url, serialized, 15000);
+  if (firstAttempt.ok) {
+    return firstAttempt;
+  }
+
+  // Wait briefly and retry once with the exact same submissionId (idempotent upsert)
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  return postJsonToSheet(url, serialized, 15000);
+}
+
 export async function dispatchToGoogleSheets(
   data: ApplicationFormData,
   submissionId: string,
@@ -160,21 +253,9 @@ export async function dispatchToGoogleSheets(
 
   const serialized = buildPayload(data, submissionId, status, serialNumber);
 
-  // Primary: CORS simple POST (text/plain avoids preflight & lets us verify HTTP 200 delivery)
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      mode: 'cors',
-      redirect: 'follow',
-      keepalive: true,
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: serialized,
-    });
-    if (res.ok) {
-      return true;
-    }
-  } catch {
-    // Fall through to no-cors fallback for restrictive in-app WebViews
+  const result = await postJsonToSheet(url, serialized, 12000);
+  if (result.ok) {
+    return true;
   }
 
   try {

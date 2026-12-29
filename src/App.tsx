@@ -10,7 +10,7 @@ import {
   INITIAL_FORM_DATA,
 } from './types/form';
 import {
-  CALENDLY_REDIRECT_URL,
+  BOOKING_REDIRECT_URL,
   checkLiveSyncSupport,
   clearDraftId,
   countFilledFields,
@@ -19,6 +19,7 @@ import {
   hasMeaningfulText,
   hasValidContactInfo,
   sendBeaconToGoogleSheets,
+  submitToGoogleSheets,
 } from './utils/sheetsSync';
 
 export default function App() {
@@ -35,7 +36,9 @@ export default function App() {
   });
 
   const [errors, setErrors] = useState<FormErrors>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRedirecting, setIsRedirecting] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const draftIdRef = useRef<string>(getOrCreateDraftId());
   const liveSyncSupportedRef = useRef<boolean>(false);
@@ -44,6 +47,7 @@ export default function App() {
   const liveSyncInFlightRef = useRef<boolean>(false);
   const latestFormDataRef = useRef<ApplicationFormData>(formData);
   const hasSubmittedRef = useRef<boolean>(false);
+  const isSubmittingRef = useRef<boolean>(false);
 
   useEffect(() => {
     latestFormDataRef.current = formData;
@@ -87,7 +91,7 @@ export default function App() {
     }
 
     const runLiveSync = async () => {
-      if (hasSubmittedRef.current || liveSyncInFlightRef.current) return;
+      if (hasSubmittedRef.current || isSubmittingRef.current || liveSyncInFlightRef.current) return;
 
       const supported = liveSyncSupportedRef.current || (await checkLiveSyncSupport());
       liveSyncSupportedRef.current = supported;
@@ -108,6 +112,7 @@ export default function App() {
         // If the applicant typed more answers while this sync was in-flight, flush the newest state too
         if (
           !hasSubmittedRef.current &&
+          !isSubmittingRef.current &&
           hasValidContactInfo(latestFormDataRef.current) &&
           JSON.stringify(latestFormDataRef.current) !== lastSyncedSnapshotRef.current
         ) {
@@ -130,7 +135,7 @@ export default function App() {
   // Flush unsynced partial answers (only if Name + Phone are filled) when leaving mid-form
   useEffect(() => {
     const flushOnLeave = () => {
-      if (hasSubmittedRef.current || !liveSyncSupportedRef.current) return;
+      if (hasSubmittedRef.current || isSubmittingRef.current || !liveSyncSupportedRef.current) return;
 
       const currentData = latestFormDataRef.current;
       if (!hasValidContactInfo(currentData)) return;
@@ -148,10 +153,21 @@ export default function App() {
       }
     };
 
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        hasSubmittedRef.current = false;
+        isSubmittingRef.current = false;
+        setIsSubmitting(false);
+        setIsRedirecting(false);
+      }
+    };
+
     window.addEventListener('pagehide', flushOnLeave);
+    window.addEventListener('pageshow', handlePageShow);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.removeEventListener('pagehide', flushOnLeave);
+      window.removeEventListener('pageshow', handlePageShow);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
@@ -161,6 +177,9 @@ export default function App() {
     value: ApplicationFormData[K]
   ) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
+    if (submitError) {
+      setSubmitError(null);
+    }
     if (errors[field]) {
       setErrors((prev) => {
         const next = { ...prev };
@@ -279,7 +298,7 @@ export default function App() {
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (hasSubmittedRef.current || isSubmitting || !validateForm()) {
+    if (hasSubmittedRef.current || isSubmittingRef.current || isSubmitting || !validateForm()) {
       return;
     }
 
@@ -287,7 +306,8 @@ export default function App() {
       clearTimeout(liveSyncTimerRef.current);
     }
 
-    hasSubmittedRef.current = true;
+    isSubmittingRef.current = true;
+    setSubmitError(null);
     setIsSubmitting(true);
 
     const finalData: ApplicationFormData = {
@@ -306,65 +326,86 @@ export default function App() {
     const submissionId = draftIdRef.current;
 
     let serialNumber = 1;
+    let existingSubmissions: Record<string, unknown>[] = [];
     try {
-      const existing = JSON.parse(
+      const parsed = JSON.parse(
         localStorage.getItem('monkhood_submissions') || '[]'
       );
-      serialNumber = existing.length + 1;
+      if (Array.isArray(parsed)) {
+        existingSubmissions = parsed;
+      }
+      serialNumber = existingSubmissions.length + 1;
+    } catch {
+      // Ignore storage read errors
+    }
+
+    // Step 4 & 5: Submit to Google Sheets and confirm it succeeded BEFORE redirecting
+    const result = await submitToGoogleSheets(
+      finalData,
+      submissionId,
+      serialNumber
+    );
+
+    if (!result.ok) {
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
+      setSubmitError(
+        'We could not save your application right now. Please check your internet connection and click Submit again.'
+      );
+      setTimeout(() => {
+        const alertEl = document.getElementById('submit-error-banner');
+        alertEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 50);
+      return;
+    }
+
+    // Mark submitted only after confirmed save to prevent duplicates & clear saved draft
+    hasSubmittedRef.current = true;
+    isSubmittingRef.current = false;
+    try {
       const entry = {
         serialNumber,
         ...finalData,
         id: submissionId,
         submittedAt: new Date().toISOString(),
       };
-      existing.unshift(entry);
-      localStorage.setItem('monkhood_submissions', JSON.stringify(existing));
+      existingSubmissions.unshift(entry);
+      localStorage.setItem(
+        'monkhood_submissions',
+        JSON.stringify(existingSubmissions)
+      );
       localStorage.removeItem('monkhood_form_draft');
       clearDraftId();
     } catch {
       // Ignore storage errors
     }
 
-    // Queue guaranteed navigation-safe delivery via sendBeacon + keepalive fetch
-    sendBeaconToGoogleSheets(finalData, submissionId, 'Submitted', serialNumber);
-    const syncTask = dispatchToGoogleSheets(
-      finalData,
-      submissionId,
-      'Submitted',
-      serialNumber
-    ).catch(() => false);
-
-    // Wait at most 200ms so the redirect feels instant while letting fast requests settle
-    await Promise.race([
-      syncTask,
-      new Promise((resolve) => setTimeout(resolve, 200)),
-    ]);
-
-    // Redirect directly to Calendly with zero popups or intermediate screens
+    // Step 6: Automatically redirect to the new booking/checkout link
+    setIsRedirecting(true);
     try {
       if (window.top && window.top !== window) {
-        window.top.location.href = CALENDLY_REDIRECT_URL;
+        window.top.location.href = BOOKING_REDIRECT_URL;
         return;
       }
     } catch {
       // Cross-origin iframe top navigation blocked; fall through
     }
     try {
-      window.location.replace(CALENDLY_REDIRECT_URL);
+      window.location.replace(BOOKING_REDIRECT_URL);
       return;
     } catch {
       // Fall through to anchor navigation
     }
     try {
       const anchor = document.createElement('a');
-      anchor.href = CALENDLY_REDIRECT_URL;
+      anchor.href = BOOKING_REDIRECT_URL;
       anchor.target = '_top';
       anchor.rel = 'noopener noreferrer';
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);
     } catch {
-      window.location.href = CALENDLY_REDIRECT_URL;
+      window.location.href = BOOKING_REDIRECT_URL;
     }
   };
 
@@ -816,6 +857,18 @@ export default function App() {
               </div>
             )}
 
+            {/* Submission Failure Alert */}
+            {submitError && (
+              <div
+                id="submit-error-banner"
+                role="alert"
+                className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-3"
+              >
+                <AlertCircle className="w-5 h-5 flex-shrink-0 text-red-600" />
+                <span>{submitError}</span>
+              </div>
+            )}
+
             {/* Submit Row */}
             <div className="pt-5 sm:pt-6 border-t border-neutral-200 flex flex-col sm:flex-row items-center justify-between gap-3">
               <button
@@ -831,7 +884,7 @@ export default function App() {
                 {isSubmitting ? (
                   <>
                     <div className="w-4 h-4 border-2 border-neutral-950 border-t-transparent rounded-full animate-spin" />
-                    <span>Redirecting...</span>
+                    <span>{isRedirecting ? 'Redirecting...' : 'Submitting...'}</span>
                   </>
                 ) : (
                   <span>Submit</span>
